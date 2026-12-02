@@ -1,0 +1,80 @@
+# Publishes a release automatically whenever the plugin version in
+# le-experiments.php changes on main. Bump BOTH the "Version:" header and
+# LE_X_VERSION, push, and within a minute there's a vX.Y.Z release
+# with le-experiments.zip attached. Sites then see it as a normal WordPress update.
+#
+# Can also be run by hand from the Actions tab (Run workflow). If a release
+# for the current version already exists, nothing happens.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: ['le-experiments.php', '.github/workflows/release.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read plugin version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          HEADER=$(grep -m1 -E '^\s*\*\s*Version:' le-experiments.php | sed -E 's/.*Version:\s*//' | tr -d '[:space:]')
+          CONST=$(grep -m1 "LE_X_VERSION'" le-experiments.php | sed -E "s/.*, '([^']+)'.*/\1/")
+          echo "header=$HEADER constant=$CONST"
+          if [ -z "$HEADER" ] || [ "$HEADER" != "$CONST" ]; then
+            echo "::error::The Version header ($HEADER) and LE_X_VERSION ($CONST) in le-experiments.php must match."
+            exit 1
+          fi
+          echo "version=$HEADER" >> "$GITHUB_OUTPUT"
+          if gh release view "v$HEADER" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release v$HEADER already exists — nothing to do."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the plugin is complete
+        if: steps.version.outputs.exists == 'false'
+        run: |
+          for f in lib/plugin-update-checker/load-v5p6.php lib/plugin-update-checker/vendor/Parsedown.php lib/plugin-update-checker/vendor/PucReadmeParser.php; do
+            test -f "$f" || { echo "::error::Missing $f"; exit 1; }
+          done
+          find . -name '*.php' -not -path './lib/*' -print0 | xargs -0 -n1 php -l > /dev/null
+
+      - name: Build zip
+        if: steps.version.outputs.exists == 'false'
+        env:
+          UPDATE_TOKEN: ${{ secrets.LE_X_UPDATE_TOKEN }}
+        run: |
+          if [ -z "$UPDATE_TOKEN" ]; then
+            echo "::error::Add the LE_X_UPDATE_TOKEN secret (Settings → Secrets and variables → Actions) so sites can download updates."
+            exit 1
+          fi
+          mkdir -p build/le-experiments
+          rsync -a --exclude '.git' --exclude '.github' --exclude 'build' --exclude '.gitignore' ./ build/le-experiments/
+          # Read-only update token, baked into the release zip only (never committed).
+          printf "<?php\ndefined( 'ABSPATH' ) || exit;\ndefine( 'LE_X_UPDATE_TOKEN', '%s' );\n" "$UPDATE_TOKEN" > build/le-experiments/includes/update-token.php
+          cd build && zip -rq le-experiments.zip le-experiments
+
+      - name: Publish release
+        if: steps.version.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: v${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          files: build/le-experiments.zip
+          generate_release_notes: true
