@@ -2,7 +2,8 @@
 /**
  * Testing mode, for staging sites only.
  *
- * Off unless wp-config.php has:  define( 'LE_X_TESTING', true );
+ * Off unless wp-config.php has a testing key:
+ *   define( 'LE_X_TESTING', 'a-long-random-key-of-at-least-20-characters' );
  * Never turn it on for a client's live site.
  *
  * Adds three admin-only REST routes the traffic simulator uses:
@@ -10,7 +11,10 @@
  *   POST /le-x/v1/test/{id}/reset     clear counted visitors for a fresh run
  *   POST /le-x/v1/test/{id}/backdate  spread recorded visitors over the last N days,
  *                                     so day-based checks and charts can be tested now
- * All need a logged-in user with the plugin's capability (use an Application Password).
+ * Each request must send the key in an X-LE-X-Test-Key header. That works even
+ * when the staging server has its own password prompt (Basic Authentication),
+ * which blocks WordPress Application Passwords. Setting LE_X_TESTING to true
+ * instead of a key falls back to a logged-in admin (Application Password).
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -19,6 +23,20 @@ class LE_X_Testing {
 
 	public static function enabled() {
 		return defined( 'LE_X_TESTING' ) && LE_X_TESTING;
+	}
+
+	/** The testing key, or '' when testing mode relies on a logged-in admin. */
+	private static function key() {
+		return is_string( LE_X_TESTING ) && strlen( LE_X_TESTING ) >= 20 ? LE_X_TESTING : '';
+	}
+
+	public static function allowed( WP_REST_Request $req ) {
+		$key  = self::key();
+		$sent = (string) $req->get_header( 'x_le_x_test_key' );
+		if ( '' !== $key && '' !== $sent && hash_equals( $key, $sent ) ) {
+			return true;
+		}
+		return current_user_can( le_x_capability() );
 	}
 
 	public static function init() {
@@ -30,13 +48,15 @@ class LE_X_Testing {
 	}
 
 	public static function notice() {
-		echo '<div class="notice notice-warning"><p><strong>' . esc_html__( 'LE Experiments testing mode is on.', 'le-experiments' ) . '</strong> ' . esc_html__( 'Its test routes can reset and rewrite experiment data. Only use this on a staging site, and remove LE_X_TESTING from wp-config.php when you’re done.', 'le-experiments' ) . '</p></div>';
+		$msg = esc_html__( 'Its test routes can reset and rewrite experiment data. Only use this on a staging site, and remove LE_X_TESTING from wp-config.php when you’re done.', 'le-experiments' );
+		if ( true !== LE_X_TESTING && ! self::key() ) {
+			$msg .= ' <strong>' . esc_html__( 'The testing key is too short: use at least 20 characters.', 'le-experiments' ) . '</strong>';
+		}
+		echo '<div class="notice notice-warning"><p><strong>' . esc_html__( 'LE Experiments testing mode is on.', 'le-experiments' ) . '</strong> ' . wp_kses_post( $msg ) . '</p></div>';
 	}
 
 	public static function routes() {
-		$perm = function () {
-			return current_user_can( le_x_capability() );
-		};
+		$perm = array( __CLASS__, 'allowed' );
 		register_rest_route(
 			LE_X_REST::NS,
 			'/test/(?P<id>\d+)',

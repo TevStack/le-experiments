@@ -19,13 +19,13 @@
  *                   visitors and conversions per combination, devices,
  *                   sources, phone taps, form starts, scrolls
  *
- * Needs on the staging site:  define( 'LE_X_TESTING', true );  in wp-config.php,
- * and an Application Password for an admin user (Users → Profile).
+ * Needs on the staging site, in wp-config.php, a testing key (20+ characters):
+ *   define( 'LE_X_TESTING', 'a-long-random-key' );
  *
  * Usage:
  *   npm install && npx playwright install chromium
  *   node simulate.mjs --site https://staging.example.co.uk --exp 4 \
- *     --user tom --app-pass "abcd efgh ijkl mnop qrst uvwx" \
+ *     --key "the-testing-key" --site-auth "staginguser:stagingpass" \
  *     --visitors 200 --lift "Header form:B=1.3,Proof bar:B=1.1" --reset
  *
  * Run with --help for every option.
@@ -40,8 +40,10 @@ const HELP = `
 Options
   --site URL            Staging site root (required)
   --exp ID              Experiment id, from its results page URL (required)
-  --user NAME           WordPress admin username (required)
-  --app-pass PASS       Application Password for that user (required)
+  --key KEY             The testing key from LE_X_TESTING in the staging wp-config.php
+  --site-auth USER:PASS The staging server's own password prompt (Basic Authentication), if it has one
+  --user / --app-pass   Instead of --key: a WordPress admin and Application Password
+                        (only works when the server has no Basic Authentication)
   --visitors N          Visitors to send (default 120)
   --concurrency N       Browsers at once (default 4; keep it modest on shared hosting)
   --consent R           Share who accept cookies, 0–1 (default 0.7)
@@ -79,14 +81,19 @@ function args(argv) {
 }
 
 const A = args(process.argv);
-if (A.help || !A.site || !A.exp || !A.user || !A['app-pass']) {
+if (A.help || !A.site || !A.exp || (!A.key && !(A.user && A['app-pass']))) {
 	console.log(HELP);
 	process.exit(A.help ? 0 : 1);
 }
 
 const SITE = (/^https?:\/\//i.test(String(A.site)) ? String(A.site) : `https://${A.site}`).replace(/\/+$/, '');
 const EXP = Number(A.exp);
-const AUTH = 'Basic ' + Buffer.from(`${A.user}:${String(A['app-pass']).replace(/\s+/g, '')}`).toString('base64');
+const SITE_AUTH = A['site-auth'] ? String(A['site-auth']) : '';
+const SITE_CRED = SITE_AUTH ? { username: SITE_AUTH.split(':')[0], password: SITE_AUTH.split(':').slice(1).join(':') } : null;
+const HEADERS = { 'Content-Type': 'application/json' };
+if (A.key) HEADERS['X-LE-X-Test-Key'] = String(A.key);
+if (SITE_AUTH) HEADERS.Authorization = 'Basic ' + Buffer.from(SITE_AUTH).toString('base64');
+else if (A.user && A['app-pass']) HEADERS.Authorization = 'Basic ' + Buffer.from(`${A.user}:${String(A['app-pass']).replace(/\s+/g, '')}`).toString('base64');
 const N = Number(A.visitors || 120);
 const CONC = Math.max(1, Number(A.concurrency || 4));
 const P = {
@@ -127,13 +134,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function api(path, method = 'GET', body) {
 	const res = await fetch(`${SITE}/?rest_route=/le-x/v1/test/${EXP}${path}`, {
 		method,
-		headers: { Authorization: AUTH, 'Content-Type': 'application/json' },
+		headers: HEADERS,
 		body: body ? JSON.stringify(body) : undefined,
 	});
 	const text = await res.text();
 	if (!res.ok) {
 		throw new Error(`${method} test${path} → ${res.status}: ${text.slice(0, 300)}\n` +
-			'Check LE_X_TESTING is defined on the staging site and the Application Password is right.');
+			(res.status === 401 && !SITE_AUTH ? 'The server asked for a password: add --site-auth USER:PASS for the staging password prompt.\n' : '') +
+			'Check LE_X_TESTING holds the same key (at least 20 characters) in the staging wp-config.php, and that the plugin is v0.1.2 or later.');
 	}
 	return JSON.parse(text);
 }
@@ -171,11 +179,12 @@ async function visit(n, browser, info, lift, state) {
 	const rec = { n, device, source, consent, combo: null, converted: false, tel: false, started: false, scrolled: false, returned: false, issues: [] };
 	const issue = (msg) => rec.issues.push(msg);
 
-	const context = await browser.newContext(
-		device === 'm'
+	const context = await browser.newContext({
+		...(device === 'm'
 			? { ...devices['Pixel 7'], userAgent: MOBILE_UA }
-			: { viewport: { width: 1366, height: 768 }, userAgent: DESKTOP_UA }
-	);
+			: { viewport: { width: 1366, height: 768 }, userAgent: DESKTOP_UA }),
+		...(SITE_CRED ? { httpCredentials: SITE_CRED } : {}),
+	});
 	// Real visitors aren't automated browsers; the plugin ignores those.
 	await context.addInitScript(() => {
 		Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => false });
@@ -433,7 +442,7 @@ async function main() {
 	}
 
 	const out = A.out || `sim-report-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
-	writeFileSync(out, JSON.stringify({ options: { ...A, 'app-pass': '***' }, report, visitors: results }, null, 2));
+	writeFileSync(out, JSON.stringify({ options: { ...A, 'app-pass': A['app-pass'] && '***', key: A.key && '***', 'site-auth': A['site-auth'] && '***' }, report, visitors: results }, null, 2));
 	console.log(`\nFull report: ${out}`);
 	process.exit(report.pass ? 0 : 2);
 }

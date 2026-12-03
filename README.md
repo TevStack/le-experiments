@@ -83,7 +83,7 @@ These work the same way as LE Consent: Plugin Update Checker (bundled in `lib/`)
 
 ## Testing on staging
 
-`tools/simulate` sends real browser visitors to a staging site. It checks that they are split evenly, see the right sections and are tracked correctly, and it can backdate the results so the 28-day rule can be tested straight away. It needs `define( 'LE_X_TESTING', true );` in the staging site's `wp-config.php`. See `tools/simulate/README.md`. The tool isn't included in the plugin zip.
+`tools/simulate` sends real browser visitors to a staging site. It checks that they are split evenly, see the right sections and are tracked correctly, and it can backdate the results so the 28-day rule can be tested straight away. It needs a testing key in the staging site's `wp-config.php`, `define( 'LE_X_TESTING', 'a-random-key-of-20-plus-characters' );`, and works behind a staging password prompt. See `tools/simulate/README.md`. The tool isn't included in the plugin zip.
 
 ## For developers
 

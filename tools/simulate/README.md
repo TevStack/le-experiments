@@ -18,12 +18,12 @@ Each visitor gets a device (mobile or desktop) and a traffic source (Google Ads 
 ## Set-up (once)
 
 1. **Staging site.** Use a copy of the client site with Elementor, Elementor Pro and LE Consent, and LE Experiments installed. Make sure search engines are blocked. **Turn off outgoing email** (for example with a mail-blocking plugin), because the simulator submits real forms.
-2. **Testing mode.** Add this to the staging site's `wp-config.php`:
+2. **Testing mode.** Add a testing key to the staging site's `wp-config.php`. Make up any random string of at least 20 characters:
    ```php
-   define( 'LE_X_TESTING', true );
+   define( 'LE_X_TESTING', 'paste-a-long-random-key-here' );
    ```
-   This adds admin-only routes that report what was recorded, clear it, and backdate it. Never add it on a live site. wp-admin shows a warning while it's on.
-3. **Application Password.** Go to *Users → Profile → Application Passwords*, add one called "Simulator" and copy it.
+   This adds routes that report what was recorded, clear it and backdate it, and they only answer requests that send this key. Never add it on a live site. wp-admin shows a warning while it's on.
+3. **Staging password prompt.** If the staging site asks for a username and password before it loads (Basic Authentication, as on localeyesdevelopment.co.uk), have those to hand: the simulator's browsers need them too. This prompt is also why WordPress Application Passwords don't work there, so the simulator uses the testing key instead.
 4. **Excluded IPs.** Make sure the machine running the simulator isn't on the plugin's excluded IP list. The simulator stops if it is.
 5. **Install.** In Codespaces or anywhere with Node 18+:
    ```bash
@@ -41,7 +41,7 @@ cd tools/simulate
 ./run.sh --visitors 30 --concurrency 2 --reset
 ```
 
-The first time, it asks for the staging URL, username and Application Password, then the experiment id. It keeps the site details in `tools/simulate/.sim-site`, which is never committed, and asks for the experiment id each run. Any other option below can be added after `./run.sh`.
+The first time, it asks for the staging address, the staging password prompt's username and password (press Enter to skip if there isn't one) and the testing key, then the experiment id. It keeps the site details in `tools/simulate/.sim-site`, which is never committed, and asks for the experiment id each run. Any other option below can be added after `./run.sh`.
 
 ## Run it
 
@@ -50,14 +50,14 @@ Create and **start** an experiment on the staging page first. Its id is in the r
 **A/A check.** With no lifts, the plugin shouldn't find a winner:
 ```bash
 node simulate.mjs --site https://staging.example.co.uk --exp 4 \
-  --user tom --app-pass "abcd efgh ijkl mnop qrst uvwx" \
+  --key "the-testing-key" --site-auth "staginguser:stagingpass" \
   --visitors 150 --reset
 ```
 
 **Planted winner.** Header form B converts 40% better, so the results should find it:
 ```bash
 node simulate.mjs --site https://staging.example.co.uk --exp 4 \
-  --user tom --app-pass "abcd efgh ijkl mnop qrst uvwx" \
+  --key "the-testing-key" --site-auth "staginguser:stagingpass" \
   --visitors 600 --base 0.1 --lift "Header form:B=1.4" --reset --backdate 30
 ```
 `--backdate 30` spreads the recorded visitors over the last 30 days. That lets you check the 28-day rule, the charts and the Apply button straight away. Run it after the checks, because it rewrites dates.
@@ -88,5 +88,5 @@ Keep `--concurrency` low (the default is 4) on shared hosting, so the host's fir
 
 - In the experiment, end or delete it. A testing-mode reset clears recorded visitors too.
 - Remove `LE_X_TESTING` from `wp-config.php`.
-- Revoke the Application Password.
+- Delete `tools/simulate/.sim-site` in the Codespace, which holds the saved key and staging password.
 - Delete the simulated form entries and emails.
