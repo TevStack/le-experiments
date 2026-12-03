@@ -64,7 +64,7 @@ jobs:
             exit 1
           fi
           mkdir -p build/le-experiments
-          rsync -a --exclude '.git' --exclude '.github' --exclude 'build' --exclude '.gitignore' --exclude 'tools' ./ build/le-experiments/
+          rsync -a --exclude '.git' --exclude '.github' --exclude 'build' --exclude '.gitignore' --exclude 'tools' --exclude '.devcontainer' ./ build/le-experiments/
           # Read-only update token, baked into the release zip only (never committed).
           printf "<?php\ndefined( 'ABSPATH' ) || exit;\ndefine( 'LE_X_UPDATE_TOKEN', '%s' );\n" "$UPDATE_TOKEN" > build/le-experiments/includes/update-token.php
           cd build && zip -rq le-experiments.zip le-experiments
