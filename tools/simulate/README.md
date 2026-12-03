@@ -32,6 +32,17 @@ Each visitor gets a device (mobile or desktop) and a traffic source (Google Ads 
    npx playwright install --with-deps chromium
    ```
 
+## Quickest way: a Codespace
+
+Open a Codespace on this repo (**Code → Codespaces → Create codespace on main**). It installs the simulator and its browser by itself, which takes a few minutes the first time. Then in the terminal:
+
+```bash
+cd tools/simulate
+./run.sh --visitors 30 --concurrency 2 --reset
+```
+
+The first time, it asks for the staging URL, username and Application Password, then the experiment id. It keeps the site details in `tools/simulate/.sim-site`, which is never committed, and asks for the experiment id each run. Any other option below can be added after `./run.sh`.
+
 ## Run it
 
 Create and **start** an experiment on the staging page first. Its id is in the results page URL (`&id=4`).

@@ -1,0 +1,16 @@
+{
+  "name": "LE Experiments",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:20",
+  "features": {
+    "ghcr.io/devcontainers/features/php:1": { "version": "8.2" }
+  },
+  "postCreateCommand": "cd tools/simulate && npm install && npx playwright install --with-deps chromium",
+  "customizations": {
+    "vscode": {
+      "extensions": ["bmewburn.vscode-intelephense-client"]
+    },
+    "codespaces": {
+      "openFiles": ["tools/simulate/README.md"]
+    }
+  }
+}

@@ -1,2 +1,3 @@
 node_modules/
 sim-report-*.json
+.sim-site
