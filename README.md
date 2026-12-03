@@ -81,6 +81,10 @@ These work the same way as LE Consent: Plugin Update Checker (bundled in `lib/`)
 - The repo is private. Add a read-only fine-grained token as the `LE_X_UPDATE_TOKEN` Actions secret, and the release zip carries it. Defining `LE_X_UPDATE_TOKEN` in `wp-config.php` also works.
 - Different repo? Define `LE_X_UPDATE_REPO`.
 
+## Testing on staging
+
+`tools/simulate` sends real browser visitors to a staging site. It checks that they are split evenly, see the right sections and are tracked correctly, and it can backdate the results so the 28-day rule can be tested straight away. It needs `define( 'LE_X_TESTING', true );` in the staging site's `wp-config.php`. See `tools/simulate/README.md`. The tool isn't included in the plugin zip.
+
 ## For developers
 
 **Page builders.** Builders are adapters (`LE_X_Builder`).

@@ -1,0 +1,535 @@
+#!/usr/bin/env node
+/**
+ * LE Experiments traffic simulator — staging sites only.
+ *
+ * Sends real browser visitors (Chromium via Playwright) to a page with a
+ * running experiment. Each one gets a device, a traffic source, accepts or
+ * rejects cookies on the LE Consent banner, scrolls, starts forms, taps the
+ * phone number and sometimes converts (more often on options you give a
+ * lift to). Along the way it checks:
+ *
+ *   1. Assignment   consenting visitors are switched to a ?lex= URL whose
+ *                   combination matches their cookie; everyone else sees the
+ *                   clean URL with no LE Experiments cookies
+ *   2. Rendering    the page shows exactly the sections that combination
+ *                   should show, and none of the others
+ *   3. Stickiness   returning visitors get the same combination again
+ *   4. Split        combinations are shared out evenly
+ *   5. Tracking     what the plugin recorded matches what the visitors did:
+ *                   visitors and conversions per combination, devices,
+ *                   sources, phone taps, form starts, scrolls
+ *
+ * Needs on the staging site:  define( 'LE_X_TESTING', true );  in wp-config.php,
+ * and an Application Password for an admin user (Users → Profile).
+ *
+ * Usage:
+ *   npm install && npx playwright install chromium
+ *   node simulate.mjs --site https://staging.example.co.uk --exp 4 \
+ *     --user tom --app-pass "abcd efgh ijkl mnop qrst uvwx" \
+ *     --visitors 200 --lift "Header form:B=1.3,Proof bar:B=1.1" --reset
+ *
+ * Run with --help for every option.
+ */
+
+import { chromium, devices } from 'playwright';
+import { writeFileSync } from 'node:fs';
+
+/* ------------------------------------------------------------------ options */
+
+const HELP = `
+Options
+  --site URL            Staging site root (required)
+  --exp ID              Experiment id, from its results page URL (required)
+  --user NAME           WordPress admin username (required)
+  --app-pass PASS       Application Password for that user (required)
+  --visitors N          Visitors to send (default 120)
+  --concurrency N       Browsers at once (default 4; keep it modest on shared hosting)
+  --consent R           Share who accept cookies, 0–1 (default 0.7)
+  --mobile R            Share on mobile, 0–1 (default 0.69)
+  --sources LIST        Traffic mix (default ads=0.55,organic=0.25,direct=0.15,social=0.05)
+  --base R              Conversion rate of the all-original page (default 0.08)
+  --lift LIST           Make options convert better or worse, e.g. "Header form:B=1.3,CTA bar:B=0.9"
+                        (slot by name or number from 1). Leave out for an A/A-style run.
+  --returning R         Share of consenting visitors who come back for a second visit (default 0.1)
+  --scroll R            Share who scroll to the bottom (default 0.45)
+  --start R             Share who click into a form without sending it (default 0.15)
+  --tel R               Share who tap the phone number (default 0.05)
+  --reset               Clear the experiment's recorded visitors before starting
+  --backdate DAYS       Afterwards, spread recorded visitors over the last DAYS days
+                        (lets you check the 28-day rule and the charts straight away)
+  --headed              Show the browsers
+  --out FILE            Report file (default sim-report-<time>.json)
+`;
+
+function args(argv) {
+	const o = {};
+	for (let i = 2; i < argv.length; i++) {
+		const a = argv[i];
+		if (!a.startsWith('--')) continue;
+		const key = a.slice(2);
+		const next = argv[i + 1];
+		if (next === undefined || next.startsWith('--')) {
+			o[key] = true;
+		} else {
+			o[key] = next;
+			i++;
+		}
+	}
+	return o;
+}
+
+const A = args(process.argv);
+if (A.help || !A.site || !A.exp || !A.user || !A['app-pass']) {
+	console.log(HELP);
+	process.exit(A.help ? 0 : 1);
+}
+
+const SITE = String(A.site).replace(/\/$/, '');
+const EXP = Number(A.exp);
+const AUTH = 'Basic ' + Buffer.from(`${A.user}:${String(A['app-pass']).replace(/\s+/g, '')}`).toString('base64');
+const N = Number(A.visitors || 120);
+const CONC = Math.max(1, Number(A.concurrency || 4));
+const P = {
+	consent: Number(A.consent ?? 0.7),
+	mobile: Number(A.mobile ?? 0.69),
+	base: Number(A.base ?? 0.08),
+	returning: Number(A.returning ?? 0.1),
+	scroll: Number(A.scroll ?? 0.45),
+	start: Number(A.start ?? 0.15),
+	tel: Number(A.tel ?? 0.05),
+};
+const SOURCES = parseWeights(A.sources || 'ads=0.55,organic=0.25,direct=0.15,social=0.05');
+
+const DESKTOP_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const MOBILE_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+
+function parseWeights(s) {
+	return s.split(',').map((p) => {
+		const [k, v] = p.split('=');
+		return [k.trim(), Number(v)];
+	});
+}
+
+function pick(weights) {
+	const total = weights.reduce((a, [, w]) => a + w, 0);
+	let r = Math.random() * total;
+	for (const [k, w] of weights) {
+		if ((r -= w) <= 0) return k;
+	}
+	return weights[weights.length - 1][0];
+}
+
+const chance = (p) => Math.random() < p;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* ------------------------------------------------------------------ API */
+
+async function api(path, method = 'GET', body) {
+	const res = await fetch(`${SITE}/?rest_route=/le-x/v1/test/${EXP}${path}`, {
+		method,
+		headers: { Authorization: AUTH, 'Content-Type': 'application/json' },
+		body: body ? JSON.stringify(body) : undefined,
+	});
+	const text = await res.text();
+	if (!res.ok) {
+		throw new Error(`${method} test${path} → ${res.status}: ${text.slice(0, 300)}\n` +
+			'Check LE_X_TESTING is defined on the staging site and the Application Password is right.');
+	}
+	return JSON.parse(text);
+}
+
+/* ------------------------------------------------------------------ lifts */
+
+function parseLift(info) {
+	const lift = {}; // "slotIndex:optionIdx" → multiplier
+	if (!A.lift) return lift;
+	for (const part of String(A.lift).split(',')) {
+		const m = part.trim().match(/^(.+):([A-Za-z])=([\d.]+)$/);
+		if (!m) throw new Error(`Couldn't read --lift "${part}". Use "Slot name:B=1.3".`);
+		const [, slotRef, letter, mult] = m;
+		let si = /^\d+$/.test(slotRef) ? Number(slotRef) - 1 : info.slots.findIndex((s) => s.label.toLowerCase() === slotRef.trim().toLowerCase());
+		if (si < 0 || !info.slots[si]) throw new Error(`No slot called "${slotRef}". Slots: ${info.slots.map((s) => s.label).join(', ')}`);
+		lift[`${si}:${letter.toUpperCase().charCodeAt(0) - 65}`] = Number(mult);
+	}
+	return lift;
+}
+
+function rateFor(parts, lift) {
+	let r = P.base;
+	parts.forEach((p, i) => {
+		r *= lift[`${i}:${p}`] || 1;
+	});
+	return Math.min(0.95, r);
+}
+
+/* ------------------------------------------------------------------ one visitor */
+
+async function visit(n, browser, info, lift, state) {
+	const device = chance(P.mobile) ? 'm' : 'd';
+	const source = pick(SOURCES);
+	const consent = chance(P.consent);
+	const rec = { n, device, source, consent, combo: null, converted: false, tel: false, started: false, scrolled: false, returned: false, issues: [] };
+	const issue = (msg) => rec.issues.push(msg);
+
+	const context = await browser.newContext(
+		device === 'm'
+			? { ...devices['Pixel 7'], userAgent: MOBILE_UA }
+			: { viewport: { width: 1366, height: 768 }, userAgent: DESKTOP_UA }
+	);
+	// Real visitors aren't automated browsers; the plugin ignores those.
+	await context.addInitScript(() => {
+		Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => false });
+	});
+	const page = await context.newPage();
+	page.on('pageerror', (e) => issue(`JS error on page: ${e.message}`));
+
+	let landing = new URL(info.url);
+	let referer;
+	if (source === 'ads') landing.searchParams.set('gclid', `sim-${n}-${Date.now()}`);
+	if (source === 'social') landing.searchParams.set('fbclid', `sim-${n}`);
+	if (source === 'organic') referer = 'https://www.google.com/';
+	landing = landing.toString();
+
+	try {
+		const first = await page.goto(landing, { referer, waitUntil: 'load', timeout: 45000 });
+		if (n === 1 && first) state.cacheHeaders.clean = cacheHeaders(first.headers());
+
+		// Cookie banner.
+		const btn = page.locator(`#le-consent [data-lec-banner] [data-lec-action="${consent ? 'accept' : 'reject'}"]`);
+		try {
+			await btn.waitFor({ state: 'visible', timeout: 6000 });
+			await btn.click();
+		} catch {
+			if (info.consent.mode !== 'exempt') issue('LE Consent banner not found, so the visitor could not consent');
+		}
+
+		const counted = consent || info.consent.mode === 'exempt';
+		if (counted) {
+			if (info.consent.after_consent === 'reload' || info.consent.mode === 'exempt') {
+				await page.waitForURL(/[?&]lex=/, { timeout: 10000 }).catch(() => issue('Accepted, but the page did not switch to a ?lex= URL'));
+			} else {
+				// "From the next page view": go round again.
+				await page.goto(landing, { referer, waitUntil: 'load' });
+				await page.waitForURL(/[?&]lex=/, { timeout: 10000 }).catch(() => issue('Second view did not switch to a ?lex= URL'));
+			}
+			await page.waitForLoadState('load');
+		} else {
+			await sleep(600);
+		}
+
+		// 1. Assignment.
+		const url = new URL(page.url());
+		const lex = url.searchParams.get('lex');
+		const cookies = await context.cookies();
+		const ck = Object.fromEntries(cookies.map((c) => [c.name, decodeURIComponent(c.value)]));
+		const comboCookie = ck[`le_x_${EXP}`] || null;
+
+		if (counted) {
+			if (!lex) issue('No ?lex= in the URL after consenting');
+			else if (!lex.startsWith(`${EXP}:`)) issue(`?lex= is for another experiment: ${lex}`);
+			else if (lex.split(':')[1] !== comboCookie) issue(`URL combination ${lex} doesn't match the cookie ${comboCookie}`);
+			if (source === 'ads' && !url.searchParams.get('gclid')) issue('gclid was lost in the switch');
+			if (!/^[a-f0-9]{16}$/.test(ck.le_x_vid || '')) issue('No visitor id cookie');
+			rec.combo = comboCookie;
+			if (n <= 2 && !state.cacheHeaders.lex) {
+				const r = await page.request.get(page.url());
+				state.cacheHeaders.lex = cacheHeaders(r.headers());
+			}
+		} else {
+			if (lex) issue(`Rejected cookies but was sent to ${lex}`);
+			const ours = Object.keys(ck).filter((k) => k.startsWith('le_x_'));
+			if (ours.length) issue(`Rejected cookies but got: ${ours.join(', ')}`);
+		}
+
+		// 2. Rendering.
+		const parts = rec.combo ? rec.combo.split('-').map(Number) : info.slots.map(() => 0);
+		for (const [i, slot] of info.slots.entries()) {
+			if (slot.status !== 'testing') continue;
+			for (const opt of slot.options) {
+				const want = opt.idx === parts[i];
+				for (const id of opt.ids) {
+					const has = (await page.locator(`[data-id="${id}"]`).count()) > 0;
+					if (want && !has) issue(`${slot.label}: option ${letter(opt.idx)} should show but section #${id} is missing`);
+					if (!want && has) issue(`${slot.label}: option ${letter(opt.idx)} is showing but shouldn't (#${id})`);
+				}
+			}
+		}
+
+		// Behaviour.
+		if (chance(P.scroll)) {
+			await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+			await sleep(400);
+			rec.scrolled = true;
+		}
+		if (chance(P.start)) {
+			const field = page.locator('form input[type=text], form input[type=email], form input[type=tel], form textarea').first();
+			if (await field.count()) {
+				await field.focus().catch(() => {});
+				rec.started = true;
+			}
+		}
+		if (chance(P.tel)) {
+			if (await tapPhone(page)) rec.tel = true;
+		}
+
+		// Conversion, more likely for lifted options.
+		if (chance(rateFor(parts, lift))) {
+			const ok = await convert(page, info, issue);
+			if (ok) {
+				rec.converted = true;
+				if (info.goal.type === 'form') rec.started = true;
+				if (info.goal.type === 'tel') rec.tel = true;
+			}
+		}
+
+		await sleep(800 + Math.random() * 1500);
+
+		// 3. Stickiness: a returning visit should land on the same combination.
+		if (counted && rec.combo && chance(P.returning)) {
+			await page.goto(new URL(info.url).toString(), { waitUntil: 'load' });
+			await page.waitForURL(/[?&]lex=/, { timeout: 10000 }).catch(() => {});
+			const again = new URL(page.url()).searchParams.get('lex');
+			if (again !== `${EXP}:${rec.combo}`) issue(`Returning visit got ${again}, first visit had ${EXP}:${rec.combo}`);
+			rec.returned = true;
+		}
+
+		// Leaving the page sends engaged time.
+		await page.goto('about:blank').catch(() => {});
+		await sleep(300);
+	} catch (e) {
+		issue(`Visit failed: ${e.message.split('\n')[0]}`);
+	} finally {
+		await context.close();
+	}
+	return rec;
+}
+
+const letter = (i) => String.fromCharCode(65 + i);
+
+function cacheHeaders(h) {
+	return Object.fromEntries(Object.entries(h).filter(([k]) => /cache|age|batcache|nananana|x-ac|cf-/i.test(k)));
+}
+
+async function tapPhone(page) {
+	const tel = page.locator('a[href^="tel:"]').first();
+	if (!(await tel.count())) return false;
+	// Count the tap without the browser trying to open a phone app.
+	await page.evaluate(() => document.addEventListener('click', (e) => {
+		if (e.target.closest && e.target.closest('a[href^="tel:"]')) e.preventDefault();
+	}));
+	await tel.scrollIntoViewIfNeeded().catch(() => {});
+	await tel.click({ timeout: 5000 }).catch(() => {});
+	await sleep(300);
+	return true;
+}
+
+async function convert(page, info, issue) {
+	const goal = info.goal;
+	if (goal.type === 'tel') {
+		return tapPhone(page);
+	}
+	if (goal.type === 'click') {
+		const el = page.locator(goal.selector).first();
+		if (!(await el.count())) {
+			issue(`Goal button "${goal.selector}" not found`);
+			return false;
+		}
+		await el.click({ timeout: 5000 }).catch(() => {});
+		await sleep(400);
+		return true;
+	}
+	if (goal.type === 'page') {
+		await page.goto(goal.url, { waitUntil: 'load' });
+		await sleep(600);
+		return true;
+	}
+	if (goal.type === 'form') {
+		const form = page.locator('form.elementor-form, form.wpcf7-form, form[id^="gform_"], form.wpforms-form, form').first();
+		if (!(await form.count())) {
+			issue('No form on the page to submit');
+			return false;
+		}
+		const fill = async (sel, val) => {
+			for (const f of await form.locator(sel).all()) {
+				if (await f.isVisible().catch(() => false)) await f.fill(val).catch(() => {});
+			}
+		};
+		await fill('input[type=text]', 'Simulated Visitor');
+		await fill('input[type=email]', `sim+${Date.now()}@example.com`);
+		await fill('input[type=tel]', '01234 567890');
+		await fill('textarea', 'LE Experiments simulator test submission. Please ignore.');
+		for (const c of await form.locator('input[type=checkbox][required]').all()) await c.check().catch(() => {});
+		const sent = page.waitForResponse((r) => /admin-ajax\.php|wp-json|feedback|gf_/i.test(r.url()) && r.request().method() === 'POST', { timeout: 15000 }).catch(() => null);
+		await form.locator('button[type=submit], input[type=submit]').first().click({ timeout: 5000 }).catch(() => {});
+		const res = await sent;
+		if (!res || !res.ok()) {
+			issue('Form submission did not get a successful response (captcha, required fields or mail settings?)');
+			return false;
+		}
+		await sleep(800);
+		return true;
+	}
+	issue(`Goal type "${goal.type}" isn't simulated`);
+	return false;
+}
+
+/* ------------------------------------------------------------------ run */
+
+async function main() {
+	let info = await api('');
+	console.log(`\nLE Experiments simulator · experiment #${EXP} · ${info.url}`);
+	console.log(`Status ${info.status} · goal ${info.goal.type} · consent ${info.consent.mode}/${info.consent.after_consent} · ${info.slots.map((s) => `${s.label} (${s.options.length})`).join(', ')}`);
+	if (info.status !== 'running') throw new Error('The experiment must be running. Start it first.');
+	if (info.excluded.ip_listed) throw new Error(`This machine's IP (${info.excluded.your_ip}) is on the excluded list, so nothing would be counted.`);
+	const lift = parseLift(info);
+
+	if (A.reset) {
+		await api('/reset', 'POST');
+		console.log('Recorded visitors cleared.');
+		info = await api('');
+	}
+	const before = summarise(info.recorded);
+
+	const browser = await chromium.launch({ headless: !A.headed });
+	const state = { cacheHeaders: {} };
+	const results = [];
+	let next = 1;
+	const started = Date.now();
+	const worker = async () => {
+		while (next <= N) {
+			const n = next++;
+			const r = await visit(n, browser, info, lift, state);
+			results.push(r);
+			const line = `  ${results.length}/${N} visitors · ${results.filter((x) => x.issues.length).length} with issues`;
+			if (process.stdout.isTTY) process.stdout.write(`\r${line}   `);
+			else if (results.length % 20 === 0 || results.length === N) console.log(line);
+		}
+	};
+	await Promise.all(Array.from({ length: CONC }, worker));
+	await browser.close();
+	console.log(`\n  Done in ${Math.round((Date.now() - started) / 1000)}s. Waiting for the last beacons…`);
+	await sleep(4000);
+
+	const after = (await api('')).recorded;
+	const report = compare(info, results, before, summarise(after), after, state);
+
+	if (A.backdate) {
+		const b = await api('/backdate', 'POST', { days: Number(A.backdate) });
+		console.log(`\nSpread ${b.visitors} recorded visitors over the last ${b.days} days. Open the results page to see the charts.`);
+	}
+
+	const out = A.out || `sim-report-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+	writeFileSync(out, JSON.stringify({ options: { ...A, 'app-pass': '***' }, report, visitors: results }, null, 2));
+	console.log(`\nFull report: ${out}`);
+	process.exit(report.pass ? 0 : 2);
+}
+
+function summarise(recorded) {
+	const s = { combos: {}, devices: {}, sources: {}, uncounted: recorded.uncounted || 0 };
+	for (const c of recorded.combos) {
+		s.combos[c.combo] = { visitors: +c.visitors, conversions: +c.conversions, tel: +c.tel, form_started: +c.form_started, scrolled: +c.scrolled };
+	}
+	for (const d of recorded.devices) s.devices[d.k] = +d.n;
+	for (const d of recorded.sources) s.sources[d.k] = +d.n;
+	return s;
+}
+
+const delta = (after, before, key) => (after?.[key] || 0) - (before?.[key] || 0);
+
+function compare(info, results, before, after, raw, state) {
+	const checks = [];
+	const check = (name, ok, detail) => checks.push({ check: name, result: ok ? 'PASS' : 'FAIL', detail });
+	const counted = results.filter((r) => r.combo);
+	const rejected = results.filter((r) => !r.consent && info.consent.mode !== 'exempt');
+
+	// Per-visitor problems.
+	const withIssues = results.filter((r) => r.issues.length);
+	const tally = {};
+	withIssues.forEach((r) => r.issues.forEach((i) => (tally[i.replace(/#\w+|\d{4,}|sim-\S+/g, '…')] = (tally[i.replace(/#\w+|\d{4,}|sim-\S+/g, '…')] || 0) + 1)));
+	check('Assignment and rendering for every visitor', withIssues.length === 0, withIssues.length ? `${withIssues.length} visitors had problems (see below)` : `${results.length} visitors checked`);
+
+	// Expected per combination.
+	const exp = {};
+	for (const r of counted) {
+		exp[r.combo] = exp[r.combo] || { visitors: 0, conversions: 0, tel: 0, started: 0, scrolled: 0 };
+		exp[r.combo].visitors++;
+		exp[r.combo].conversions += r.converted ? 1 : 0;
+		exp[r.combo].tel += r.tel ? 1 : 0;
+		exp[r.combo].started += r.started ? 1 : 0;
+		exp[r.combo].scrolled += r.scrolled ? 1 : 0;
+	}
+	const allCombos = [...new Set([...Object.keys(exp), ...Object.keys(after.combos)])].sort();
+	const rows = allCombos.map((c) => {
+		const e = exp[c] || { visitors: 0, conversions: 0, tel: 0, started: 0, scrolled: 0 };
+		const a = after.combos[c];
+		const b = before.combos[c];
+		return {
+			combination: c.split('-').map((p, i) => (info.slots[i]?.options.length > 1 ? `${info.slots[i].label} ${letter(+p)}` : null)).filter(Boolean).join(' · '),
+			'visitors sent': e.visitors,
+			'visitors recorded': delta(a, b, 'visitors'),
+			'conversions made': e.conversions,
+			'conversions recorded': delta(a, b, 'conversions'),
+			'phone taps made': e.tel,
+			'phone taps recorded': delta(a, b, 'tel'),
+			'form starts made': e.started,
+			'form starts recorded': delta(a, b, 'form_started'),
+		};
+	});
+	console.log('\nPer combination: what the visitors did vs what the plugin recorded');
+	console.table(rows);
+
+	const vOk = rows.every((r) => r['visitors sent'] === r['visitors recorded']);
+	check('Visitors recorded = consenting visitors sent', vOk, `${rows.reduce((a, r) => a + r['visitors recorded'], 0)} recorded / ${counted.length} sent`);
+	const cOk = rows.every((r) => r['conversions made'] === r['conversions recorded']);
+	check('Conversions recorded = conversions made', cOk, `${rows.reduce((a, r) => a + r['conversions recorded'], 0)} recorded / ${counted.filter((r) => r.converted).length} made`);
+	const tOk = rows.every((r) => r['phone taps recorded'] >= r['phone taps made']);
+	check('Phone taps recorded', tOk, `${rows.reduce((a, r) => a + r['phone taps recorded'], 0)} recorded / ${counted.filter((r) => r.tel).length} made`);
+	const sOk = rows.every((r) => r['form starts recorded'] >= r['form starts made']);
+	check('Form starts recorded', sOk, 'recorded can be higher: filling in the form counts as a start');
+
+	// Rejected visitors leave no visitor rows, only anonymous page views.
+	const uncounted = after.uncounted - before.uncounted;
+	check('Visitors who rejected cookies were not counted', vOk, `${rejected.length} rejected · ${uncounted} anonymous page views recorded (every first view before consent counts here too)`);
+
+	// Devices and sources.
+	const devExp = { m: 0, d: 0 };
+	const srcExp = {};
+	counted.forEach((r) => {
+		devExp[r.device]++;
+		srcExp[r.source] = (srcExp[r.source] || 0) + 1;
+	});
+	const devRec = { m: (after.devices.m || 0) - (before.devices.m || 0), d: (after.devices.d || 0) - (before.devices.d || 0) + ((after.devices.t || 0) - (before.devices.t || 0)) };
+	check('Devices recorded correctly', devRec.m === devExp.m && devRec.d === devExp.d, `mobile ${devRec.m}/${devExp.m}, desktop ${devRec.d}/${devExp.d}`);
+	const srcLines = Object.keys(srcExp).map((k) => `${k} ${(after.sources[k] || 0) - (before.sources[k] || 0)}/${srcExp[k]}`);
+	check('Traffic sources recorded correctly', Object.keys(srcExp).every((k) => (after.sources[k] || 0) - (before.sources[k] || 0) === srcExp[k]), srcLines.join(', '));
+
+	// Even split: every combination within 3 standard deviations of its fair share.
+	const combos = info.shape.reduce((a, n) => a * n, 1);
+	const fair = counted.length / combos;
+	const worst = Math.max(...rows.map((r) => Math.abs(r['visitors sent'] - fair) / Math.sqrt(Math.max(fair, 1))));
+	check('Combinations shared out evenly', counted.length < combos * 5 || worst < 3, counted.length < combos * 5 ? `too few visitors to judge (${counted.length} across ${combos})` : `fair share ${fair.toFixed(1)} each, furthest off ${worst.toFixed(1)} sd`);
+
+	// Returning visitors.
+	const ret = results.filter((r) => r.returned);
+	check('Returning visitors kept their combination', !ret.some((r) => r.issues.some((i) => i.startsWith('Returning'))), `${ret.length} returning visits checked`);
+
+	if (Object.keys(tally).length) {
+		console.log('\nProblems seen (count × problem):');
+		Object.entries(tally).sort((a, b) => b[1] - a[1]).forEach(([k, v]) => console.log(`  ${String(v).padStart(4)} × ${k}`));
+	}
+
+	console.log('\nCache headers (check the clean URL and the ?lex= URL are cached separately):');
+	console.log('  clean:', JSON.stringify(state.cacheHeaders.clean || {}));
+	console.log('  ?lex=:', JSON.stringify(state.cacheHeaders.lex || {}));
+
+	console.log('\nChecks');
+	console.table(checks);
+	const pass = checks.every((c) => c.result === 'PASS');
+	console.log(pass ? '\nAll checks passed.' : '\nSome checks failed. See above and the report file.');
+	return { pass, checks, rows, problems: tally, cacheHeaders: state.cacheHeaders };
+}
+
+main().catch((e) => {
+	console.error('\n' + e.message);
+	process.exit(1);
+});

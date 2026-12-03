@@ -3,7 +3,7 @@
  * Plugin Name:       LE Experiments
  * Plugin URI:        https://localeyes.co.uk
  * Description:       In-house A/B and multivariate testing for Local Eyes client sites. Test sections of a page in every combination, edit options in the page builder, see results slot by slot and apply winners in one click. Works with page caching and LE Consent.
- * Version:           0.1.0
+ * Version:           0.1.1
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * Author:            Local Eyes
@@ -14,7 +14,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'LE_X_VERSION', '0.1.0' );
+define( 'LE_X_VERSION', '0.1.1' );
 define( 'LE_X_FILE', __FILE__ );
 define( 'LE_X_DIR', plugin_dir_path( __FILE__ ) );
 define( 'LE_X_URL', plugin_dir_url( __FILE__ ) );
@@ -35,6 +35,7 @@ require_once LE_X_DIR . 'includes/class-goals.php';
 require_once LE_X_DIR . 'includes/class-edits.php';
 require_once LE_X_DIR . 'includes/class-stats.php';
 require_once LE_X_DIR . 'includes/class-updater.php';
+require_once LE_X_DIR . 'includes/class-testing.php';
 
 if ( is_admin() ) {
 	require_once LE_X_DIR . 'includes/class-charts.php';
@@ -70,6 +71,7 @@ function le_x_boot() {
 	LE_X_Goals::init();
 	LE_X_Edits::init();
 	LE_X_Updater::init();
+	LE_X_Testing::init();
 
 	add_action( 'le_x_daily', array( 'LE_X_Experiments', 'daily' ) );
 

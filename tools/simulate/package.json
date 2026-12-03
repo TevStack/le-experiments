@@ -1,0 +1,16 @@
+{
+  "name": "le-experiments-simulator",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Sends simulated visitors to a staging site to check LE Experiments assigns, renders and tracks correctly.",
+  "type": "module",
+  "scripts": {
+    "simulate": "node simulate.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.49.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
