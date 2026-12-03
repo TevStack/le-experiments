@@ -18,11 +18,7 @@ Each visitor gets a device (mobile or desktop) and a traffic source (Google Ads 
 ## Set-up (once)
 
 1. **Staging site.** Use a copy of the client site with Elementor, Elementor Pro and LE Consent, and LE Experiments installed. Make sure search engines are blocked. **Turn off outgoing email** (for example with a mail-blocking plugin), because the simulator submits real forms.
-2. **Testing mode.** Add a testing key to the staging site's `wp-config.php`. Make up any random string of at least 20 characters:
-   ```php
-   define( 'LE_X_TESTING', 'paste-a-long-random-key-here' );
-   ```
-   This adds routes that report what was recorded, clear it and backdate it, and they only answer requests that send this key. Never add it on a live site. wp-admin shows a warning while it's on.
+2. **Testing mode.** In the staging site go to *Experiments → Settings → Testing mode*, tick "This is a staging or test site" and click **Turn on for 24 hours**. Copy the **testing key** it shows; the simulator asks for it. The test routes only answer requests that send this key, and testing mode switches itself off after 24 hours (or click "Turn off now"). wp-admin shows a warning while it's on. If you can edit `wp-config.php`, `define( 'LE_X_TESTING', 'a-random-key-of-20-plus-characters' );` does the same without the time limit.
 3. **Staging password prompt.** If the staging site asks for a username and password before it loads (Basic Authentication, as on localeyesdevelopment.co.uk), have those to hand: the simulator's browsers need them too. This prompt is also why WordPress Application Passwords don't work there, so the simulator uses the testing key instead.
 4. **Excluded IPs.** Make sure the machine running the simulator isn't on the plugin's excluded IP list. The simulator stops if it is.
 5. **Install.** In Codespaces or anywhere with Node 18+:

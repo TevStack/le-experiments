@@ -20,6 +20,23 @@
 		}
 	});
 
+	// Settings: copy the testing key.
+	document.addEventListener('click', function (e) {
+		var btn = e.target.closest && e.target.closest('[data-lex-copy]');
+		if (!btn) {
+			return;
+		}
+		var field = $('[data-lex-key]');
+		field.select();
+		var done = function () { btn.textContent = 'Copied'; };
+		if (navigator.clipboard) {
+			navigator.clipboard.writeText(field.value).then(done, function () { document.execCommand('copy'); done(); });
+		} else {
+			document.execCommand('copy');
+			done();
+		}
+	});
+
 	// Step 2: highlight picked sections and new slots, keep a count.
 	var slots = $('[data-lex-slots]');
 	if (slots) {

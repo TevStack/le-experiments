@@ -2,7 +2,8 @@
 /**
  * Testing mode, for staging sites only.
  *
- * Off unless wp-config.php has a testing key:
+ * Off unless switched on in Experiments → Settings (for 24 hours, with a
+ * generated key), or wp-config.php has a testing key:
  *   define( 'LE_X_TESTING', 'a-long-random-key-of-at-least-20-characters' );
  * Never turn it on for a client's live site.
  *
@@ -21,13 +22,50 @@ defined( 'ABSPATH' ) || exit;
 
 class LE_X_Testing {
 
+	const OPTION = 'le_x_testing';
+
+	/** On through wp-config.php, or switched on in Settings for 24 hours. */
 	public static function enabled() {
+		if ( defined( 'LE_X_TESTING' ) && LE_X_TESTING ) {
+			return true;
+		}
+		return (bool) self::switched_on();
+	}
+
+	/** The Settings switch, if it's on and hasn't run out. */
+	public static function switched_on() {
+		$o = get_option( self::OPTION );
+		return ( is_array( $o ) && ! empty( $o['key'] ) && (int) $o['until'] > time() ) ? $o : null;
+	}
+
+	public static function by_config() {
 		return defined( 'LE_X_TESTING' ) && LE_X_TESTING;
 	}
 
+	/** Turn on for 24 hours with a fresh random key. */
+	public static function switch_on() {
+		update_option(
+			self::OPTION,
+			array(
+				'key'   => wp_generate_password( 32, false, false ),
+				'until' => time() + DAY_IN_SECONDS,
+				'by'    => get_current_user_id(),
+			),
+			false
+		);
+	}
+
+	public static function switch_off() {
+		delete_option( self::OPTION );
+	}
+
 	/** The testing key, or '' when testing mode relies on a logged-in admin. */
-	private static function key() {
-		return is_string( LE_X_TESTING ) && strlen( LE_X_TESTING ) >= 20 ? LE_X_TESTING : '';
+	public static function key() {
+		if ( self::by_config() ) {
+			return is_string( LE_X_TESTING ) && strlen( LE_X_TESTING ) >= 20 ? LE_X_TESTING : '';
+		}
+		$o = self::switched_on();
+		return $o ? $o['key'] : '';
 	}
 
 	public static function allowed( WP_REST_Request $req ) {
@@ -49,7 +87,12 @@ class LE_X_Testing {
 
 	public static function notice() {
 		$msg = esc_html__( 'Its test routes can reset and rewrite experiment data. Only use this on a staging site, and remove LE_X_TESTING from wp-config.php when you’re done.', 'le-experiments' );
-		if ( true !== LE_X_TESTING && ! self::key() ) {
+		$on = self::switched_on();
+		if ( $on && ! self::by_config() ) {
+			/* translators: %s: time left */
+			$msg = sprintf( esc_html__( 'Switched on in Settings. It turns itself off in %s.', 'le-experiments' ), esc_html( human_time_diff( time(), (int) $on['until'] ) ) ) . ' ' . $msg;
+		}
+		if ( self::by_config() && true !== LE_X_TESTING && ! self::key() ) {
 			$msg .= ' <strong>' . esc_html__( 'The testing key is too short: use at least 20 characters.', 'le-experiments' ) . '</strong>';
 		}
 		echo '<div class="notice notice-warning"><p><strong>' . esc_html__( 'LE Experiments testing mode is on.', 'le-experiments' ) . '</strong> ' . wp_kses_post( $msg ) . '</p></div>';

@@ -11,7 +11,7 @@ if [ ! -f "$CONF" ]; then
   read -rp "  Staging prompt username: " SAUSER
   SAPASS=""
   if [ -n "$SAUSER" ]; then read -rsp "  Staging prompt password: " SAPASS; echo; fi
-  read -rsp "Testing key (the LE_X_TESTING value in the staging wp-config.php): " KEY; echo
+  read -rsp "Testing key (Experiments → Settings → Testing mode): " KEY; echo
   printf 'SITE=%q\nSAUSER=%q\nSAPASS=%q\nKEY=%q\n' "$SITE" "$SAUSER" "$SAPASS" "$KEY" > "$CONF"
   chmod 600 "$CONF"
 fi

@@ -9,7 +9,7 @@ class LE_X_Admin {
 
 	const SLUG = 'le-experiments';
 
-	const ACTIONS = array( 'create', 'page', 'slots', 'add_option', 'delete_option', 'options', 'goal', 'start', 'pause', 'end', 'delete', 'apply', 'apply_ready', 'export', 'settings' );
+	const ACTIONS = array( 'create', 'page', 'slots', 'add_option', 'delete_option', 'options', 'goal', 'start', 'pause', 'end', 'delete', 'apply', 'apply_ready', 'export', 'settings', 'testing_on', 'testing_off' );
 
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
@@ -448,6 +448,20 @@ class LE_X_Admin {
 		}
 		fclose( $out ); // phpcs:ignore WordPress.WP.AlternativeFunctions
 		exit;
+	}
+
+	/** Testing mode for 24 hours, for staging sites where wp-config.php can't be edited. */
+	private static function do_testing_on() {
+		if ( empty( $_POST['confirm_staging'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification
+			return new WP_Error( 'le_x_confirm', __( 'Tick the box to confirm this is a staging or test site first.', 'le-experiments' ) );
+		}
+		LE_X_Testing::switch_on();
+		return self::url( 'settings', array( 'testing' => 1 ) ) . '#lex-testing';
+	}
+
+	private static function do_testing_off() {
+		LE_X_Testing::switch_off();
+		return self::url( 'settings', array( 'updated' => 1 ) ) . '#lex-testing';
 	}
 
 	private static function do_settings() {

@@ -19,8 +19,8 @@
  *                   visitors and conversions per combination, devices,
  *                   sources, phone taps, form starts, scrolls
  *
- * Needs on the staging site, in wp-config.php, a testing key (20+ characters):
- *   define( 'LE_X_TESTING', 'a-long-random-key' );
+ * Needs testing mode on in the staging site (Experiments → Settings → Testing
+ * mode, 24 hours) and the testing key it shows.
  *
  * Usage:
  *   npm install && npx playwright install chromium
@@ -40,7 +40,7 @@ const HELP = `
 Options
   --site URL            Staging site root (required)
   --exp ID              Experiment id, from its results page URL (required)
-  --key KEY             The testing key from LE_X_TESTING in the staging wp-config.php
+  --key KEY             The testing key (Experiments → Settings → Testing mode on the staging site)
   --site-auth USER:PASS The staging server's own password prompt (Basic Authentication), if it has one
   --user / --app-pass   Instead of --key: a WordPress admin and Application Password
                         (only works when the server has no Basic Authentication)
@@ -141,7 +141,7 @@ async function api(path, method = 'GET', body) {
 	if (!res.ok) {
 		throw new Error(`${method} test${path} → ${res.status}: ${text.slice(0, 300)}\n` +
 			(res.status === 401 && !SITE_AUTH ? 'The server asked for a password: add --site-auth USER:PASS for the staging password prompt.\n' : '') +
-			'Check LE_X_TESTING holds the same key (at least 20 characters) in the staging wp-config.php, and that the plugin is v0.1.2 or later.');
+			'Check testing mode is on (Experiments → Settings → Testing mode; it switches off after 24 hours), the key matches, and the plugin is v0.1.3 or later.');
 	}
 	return JSON.parse(text);
 }

@@ -45,6 +45,9 @@ if ( ! empty( $_GET['started'] ) ) {
 if ( ! empty( $_GET['applied'] ) ) {
 	LE_X_Admin::notice( __( 'Applied. The winning option is now part of the page for everyone, and a revision was saved so you can roll back from the page builder.', 'le-experiments' ) );
 }
+if ( ! empty( $_GET['testing'] ) ) {
+	LE_X_Admin::notice( __( 'Testing mode is on for 24 hours. Copy the testing key below into the simulator.', 'le-experiments' ), 'warn' );
+}
 if ( ! empty( $_GET['deleted'] ) ) {
 	LE_X_Admin::notice( __( 'Experiment deleted.', 'le-experiments' ) );
 }

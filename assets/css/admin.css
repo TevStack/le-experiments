@@ -326,3 +326,6 @@
 .lex-toggle input[type=checkbox] { margin-top: 3px; accent-color: var(--orange); }
 .lex-toggle b { display: block; font-size: 13.5px; color: var(--navy); }
 .lex-toggle small { display: block; font-size: 12px; color: var(--muted); }
+.lex-testing { border: 2px dashed var(--orange); max-width: 760px; margin-top: 16px; }
+.lex-keyrow { display: flex; gap: 8px; max-width: 640px; }
+.lex-keyrow input { flex: 1; font-size: 14px; padding: 8px 12px; border: 1.5px solid var(--line); border-radius: 9px; background: var(--paper); }

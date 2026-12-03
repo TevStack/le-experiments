@@ -78,3 +78,41 @@ $lex_toggle = function ( $name, $checked, $label, $help = '' ) {
 		<p class="lex-note"><?php esc_html_e( 'Visitor rows hold a random id, the combination seen, device type, traffic source and what they did. No names, IPs or form contents.', 'le-experiments' ); ?></p>
 	</div>
 </form>
+
+<?php
+$lex_on     = LE_X_Testing::switched_on();
+$lex_cfg    = LE_X_Testing::by_config();
+$lex_env    = function_exists( 'wp_get_environment_type' ) ? wp_get_environment_type() : 'production';
+?>
+<div class="lex-card lex-testing" id="lex-testing">
+	<h2><?php esc_html_e( 'Testing mode (staging sites only)', 'le-experiments' ); ?></h2>
+	<p class="lex-muted"><?php esc_html_e( 'Lets the traffic simulator check a test on a staging copy: it can read what was recorded, clear it and backdate it. Never switch this on for a client’s live site.', 'le-experiments' ); ?></p>
+	<?php if ( $lex_cfg ) : ?>
+		<p class="lex-callout"><?php esc_html_e( 'Testing mode is set in wp-config.php (LE_X_TESTING), so it’s controlled there.', 'le-experiments' ); ?></p>
+	<?php elseif ( $lex_on ) : ?>
+		<p class="lex-callout is-warn">
+			<?php
+			/* translators: %s: time left */
+			echo esc_html( sprintf( __( 'On. It turns itself off in %s.', 'le-experiments' ), human_time_diff( time(), (int) $lex_on['until'] ) ) );
+			?>
+		</p>
+		<label class="lex-field"><span><?php esc_html_e( 'Testing key: paste this into the simulator when it asks', 'le-experiments' ); ?></span>
+			<span class="lex-keyrow"><input type="text" readonly value="<?php echo esc_attr( $lex_on['key'] ); ?>" class="lex-num" data-lex-key><button type="button" class="lex-btn lex-btn--ghost" data-lex-copy><?php esc_html_e( 'Copy', 'le-experiments' ); ?></button></span>
+		</label>
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+			<?php wp_nonce_field( 'le_x_action' ); ?>
+			<input type="hidden" name="action" value="le_x_testing_off">
+			<button type="submit" class="lex-btn lex-btn--primary"><?php esc_html_e( 'Turn testing mode off now', 'le-experiments' ); ?></button>
+		</form>
+	<?php else : ?>
+		<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+			<?php wp_nonce_field( 'le_x_action' ); ?>
+			<input type="hidden" name="action" value="le_x_testing_on">
+			<?php if ( 'production' === $lex_env ) : ?>
+				<p class="lex-callout is-warn"><?php esc_html_e( 'WordPress says this is a production site. Only continue if it’s really a staging or test copy.', 'le-experiments' ); ?></p>
+			<?php endif; ?>
+			<label class="lex-toggle"><input type="checkbox" name="confirm_staging" value="1" required><span><b><?php esc_html_e( 'This is a staging or test site, not a client’s live site', 'le-experiments' ); ?></b><small><?php /* translators: %s: host */ echo esc_html( sprintf( __( 'Site: %s', 'le-experiments' ), wp_parse_url( home_url(), PHP_URL_HOST ) ) ); ?></small></span></label>
+			<button type="submit" class="lex-btn lex-btn--accent"><?php esc_html_e( 'Turn on for 24 hours', 'le-experiments' ); ?></button>
+		</form>
+	<?php endif; ?>
+</div>
