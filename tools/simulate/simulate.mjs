@@ -197,7 +197,11 @@ async function visit(n, browser, info, lift, state) {
 		rec.beacons[status] = (rec.beacons[status] || 0) + 1;
 	};
 	page.on('response', (r) => {
-		if (r.url().includes('/le-x/v1/e') || r.url().includes('le-x%2Fv1%2Fe')) beaconSeen(String(r.status()));
+		if (r.url().includes('/le-x/v1/e') || r.url().includes('le-x%2Fv1%2Fe')) {
+			// While testing mode is on the plugin says what it did with each message.
+			const what = r.headers()['x-le-x'];
+			beaconSeen(what ? `${r.status()} ${what}` : String(r.status()));
+		}
 	});
 	page.on('requestfailed', (r) => {
 		if (r.url().includes('/le-x/v1/e') || r.url().includes('le-x%2Fv1%2Fe')) beaconSeen(`failed: ${r.failure()?.errorText || '?'}`);
@@ -213,10 +217,29 @@ async function visit(n, browser, info, lift, state) {
 	try {
 		const first = await page.goto(landing, { referer, waitUntil: 'load', timeout: 45000 });
 		rec.status = first ? first.status() : null;
-		if (first && !state.cacheHeaders.clean && !new URL(page.url()).searchParams.get('lex')) {
+
+		// The host's bot check ("Checking your browser…") answers 403 with a
+		// challenge page that reloads into the real one. Real browsers pass it
+		// without noticing; give the simulated one time to do the same.
+		const challenged = async () => /checking your browser|just a moment|verifying you are human/i.test(await page.title().catch(() => ''));
+		if (await challenged()) {
+			rec.challenged = true;
+			const passed = await page
+				.waitForFunction(() => !/checking your browser|just a moment|verifying you are human/i.test(document.title), null, { timeout: 30000 })
+				.then(() => true)
+				.catch(() => false);
+			if (passed) {
+				await page.waitForLoadState('load').catch(() => {});
+			} else {
+				rec.blocked = true;
+				throw new Error('Stuck on the host\'s bot check ("Checking your browser…") for 30s');
+			}
+		} else if (first && first.status() >= 400) {
+			issue(`The page answered ${first.status()} (${await page.title().catch(() => '')})`);
+		}
+		if (first && !rec.challenged && !state.cacheHeaders.clean && !new URL(page.url()).searchParams.get('lex')) {
 			state.cacheHeaders.clean = cacheHeaders(first.headers());
 		}
-		if (first && first.status() >= 400) issue(`The page answered ${first.status()} (${await page.title().catch(() => '')})`);
 
 		// Cookie banner. Only a visible button counts: some themes print the
 		// banner twice, or hide a copy for another screen size.
@@ -603,12 +626,25 @@ function compare(info, results, before, after, raw, state) {
 		Object.entries(tally).sort((a, b) => b[1] - a[1]).forEach(([k, v]) => console.log(`  ${String(v).padStart(4)} × ${k}`));
 	}
 
+	const ch = results.filter((r) => r.challenged).length;
+	const blocked = results.filter((r) => r.blocked).length;
+	if (ch) {
+		console.log(`\nHost bot check ("Checking your browser…"): ${ch} of ${results.length} visitors were challenged, ${blocked} never got through.`);
+		if (blocked) console.log('   Those visitors are lost before the plugin runs. Try --concurrency 1, or ask Pressable to relax bot protection on staging.');
+	}
+
 	const beacons = {};
 	results.forEach((r) => Object.entries(r.beacons || {}).forEach(([k, v]) => (beacons[k] = (beacons[k] || 0) + v)));
-	console.log('\nTracking beacons sent by the browsers (status → count):');
-	console.log('  ', Object.keys(beacons).length ? JSON.stringify(beacons) : 'none seen at all');
-	if (Object.keys(beacons).some((k) => k !== '204' && k !== '200')) {
-		console.log('   Anything other than 204 means the site turned the beacon away (401/403: staging password or firewall; 404: REST API blocked).');
+	console.log('\nTracking messages sent by the browsers (what the site answered × count):');
+	if (!Object.keys(beacons).length) console.log('   none seen at all');
+	Object.entries(beacons)
+		.sort((a, b) => b[1] - a[1])
+		.forEach(([k, v]) => console.log(`  ${String(v).padStart(4)} × ${k}`));
+	if (Object.keys(beacons).some((k) => !/^20[04]( recorded)?$/.test(k) && !k.startsWith('failed'))) {
+		console.log('   "dropped: …" says why the plugin ignored a message. 401/403: staging password or firewall. 404: REST API blocked.');
+	}
+	if (Object.keys(beacons).some((k) => k === '204')) {
+		console.log('   Plain 204s with no reason: testing mode is off, so the plugin is not saying what it did.');
 	}
 
 	const notes = results.filter((r) => r.issues.length && r.server).slice(0, 3);
