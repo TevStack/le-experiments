@@ -3,7 +3,7 @@
  * Plugin Name:       LE Experiments
  * Plugin URI:        https://localeyes.co.uk
  * Description:       In-house A/B and multivariate testing for Local Eyes client sites. Test sections of a page in every combination, edit options in the page builder, see results slot by slot and apply winners in one click. Works with page caching and LE Consent.
- * Version:           0.1.3
+ * Version:           0.1.4
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * Author:            Local Eyes
@@ -14,7 +14,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'LE_X_VERSION', '0.1.3' );
+define( 'LE_X_VERSION', '0.1.4' );
 define( 'LE_X_FILE', __FILE__ );
 define( 'LE_X_DIR', plugin_dir_path( __FILE__ ) );
 define( 'LE_X_URL', plugin_dir_url( __FILE__ ) );

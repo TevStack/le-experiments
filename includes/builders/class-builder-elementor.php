@@ -286,6 +286,24 @@ class LE_X_Builder_Elementor extends LE_X_Builder {
 	public function hooks() {
 		add_filter( 'elementor/frontend/builder_content_data', array( $this, 'filter_content' ), 10, 2 );
 		add_action( 'wp_enqueue_scripts', array( $this, 'enqueue' ), 20 );
+
+		// Element Caching (on by default for containers in recent Elementor)
+		// stores a page's rendered HTML and serves it again without looking
+		// at the element data, so a swapped-in option would never show.
+		// Combination URLs render without it. The clean URL keeps it.
+		if ( LE_X_Frontend::lex_requested() ) {
+			add_filter( 'pre_option_elementor_element_cache_ttl', array( $this, 'no_element_cache' ) );
+			add_filter( 'pre_option_elementor_experiment-e_element_cache', array( $this, 'no_element_cache_feature' ) );
+		}
+	}
+
+	public function no_element_cache() {
+		LE_X_Frontend::trace( 'element_cache', 'off for this request' );
+		return 'disable';
+	}
+
+	public function no_element_cache_feature() {
+		return 'inactive';
 	}
 
 	/**
@@ -326,15 +344,26 @@ class LE_X_Builder_Elementor extends LE_X_Builder {
 		}
 		$plan = $this->plan( $post_id );
 		if ( ! $plan || ! $plan['items'] ) {
+			LE_X_Frontend::trace( 'render', array( 'post' => (int) $post_id, 'swapped' => 0, 'why' => $plan ? 'combination shows the original everywhere' : 'no combination for this post' ) );
 			return $data;
 		}
+		$done = array();
 		foreach ( $plan['items'] as $item ) {
-			$elements = $this->data( $item['option']['template_id'] );
+			$tid      = (int) $item['option']['template_id'];
+			$elements = $this->data( $tid );
+			$anchor   = $item['slot']['anchor'];
 			if ( ! $elements ) {
+				$done[] = array( 'slot' => $item['slot']['label'], 'template' => $tid, 'result' => 'option template is empty' );
 				continue;
 			}
-			$data = $this->splice( $data, $item['slot']['anchor'], $elements, 'existing' === $item['slot']['kind'] );
+			if ( '__top' !== $anchor && null === $this->find_path( $data, $anchor ) ) {
+				$done[] = array( 'slot' => $item['slot']['label'], 'template' => $tid, 'result' => 'section ' . $anchor . ' not found on the page' );
+				continue;
+			}
+			$data   = $this->splice( $data, $anchor, $elements, 'existing' === $item['slot']['kind'] );
+			$done[] = array( 'slot' => $item['slot']['label'], 'template' => $tid, 'result' => 'swapped' );
 		}
+		LE_X_Frontend::trace( 'render', array( 'post' => (int) $post_id, 'swaps' => $done ) );
 		return $data;
 	}
 

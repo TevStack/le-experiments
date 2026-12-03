@@ -31,7 +31,13 @@ class LE_X_REST {
 	}
 
 	public static function event( WP_REST_Request $req ) {
-		$p    = $req->get_json_params();
+		// Beacons are sent as text/plain (no preflight, nothing for a proxy
+		// or firewall to object to), so read the raw body when WordPress
+		// hasn't parsed it as JSON.
+		$p = $req->get_json_params();
+		if ( ! is_array( $p ) ) {
+			$p = json_decode( (string) $req->get_body(), true );
+		}
 		$p    = is_array( $p ) ? $p : array();
 		$type = isset( $p['t'] ) ? sanitize_key( $p['t'] ) : '';
 		$id   = isset( $p['e'] ) ? (int) $p['e'] : 0;

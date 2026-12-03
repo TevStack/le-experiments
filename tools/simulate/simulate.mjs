@@ -191,6 +191,17 @@ async function visit(n, browser, info, lift, state) {
 	});
 	const page = await context.newPage();
 	page.on('pageerror', (e) => issue(`JS error on page: ${e.message}`));
+	// Every tracking beacon, with the status the site answered.
+	rec.beacons = {};
+	const beaconSeen = (status) => {
+		rec.beacons[status] = (rec.beacons[status] || 0) + 1;
+	};
+	page.on('response', (r) => {
+		if (r.url().includes('/le-x/v1/e') || r.url().includes('le-x%2Fv1%2Fe')) beaconSeen(String(r.status()));
+	});
+	page.on('requestfailed', (r) => {
+		if (r.url().includes('/le-x/v1/e') || r.url().includes('le-x%2Fv1%2Fe')) beaconSeen(`failed: ${r.failure()?.errorText || '?'}`);
+	});
 
 	let landing = new URL(info.url);
 	let referer;
@@ -201,15 +212,30 @@ async function visit(n, browser, info, lift, state) {
 
 	try {
 		const first = await page.goto(landing, { referer, waitUntil: 'load', timeout: 45000 });
-		if (n === 1 && first) state.cacheHeaders.clean = cacheHeaders(first.headers());
+		rec.status = first ? first.status() : null;
+		if (first && !state.cacheHeaders.clean && !new URL(page.url()).searchParams.get('lex')) {
+			state.cacheHeaders.clean = cacheHeaders(first.headers());
+		}
+		if (first && first.status() >= 400) issue(`The page answered ${first.status()} (${await page.title().catch(() => '')})`);
 
-		// Cookie banner.
-		const btn = page.locator(`#le-consent [data-lec-banner] [data-lec-action="${consent ? 'accept' : 'reject'}"]`);
+		// Cookie banner. Only a visible button counts: some themes print the
+		// banner twice, or hide a copy for another screen size.
+		const btn = page
+			.locator(`#le-consent [data-lec-action="${consent ? 'accept' : 'reject'}"]`)
+			.locator('visible=true')
+			.first();
 		try {
-			await btn.waitFor({ state: 'visible', timeout: 6000 });
+			await btn.waitFor({ state: 'visible', timeout: 12000 });
 			await btn.click();
 		} catch {
-			if (info.consent.mode !== 'exempt') issue('LE Consent banner not found, so the visitor could not consent');
+			if (info.consent.mode !== 'exempt') {
+				const banners = await page.locator('#le-consent').count().catch(() => 0);
+				issue(
+					banners
+						? 'LE Consent banner is on the page but its button never became visible'
+						: `LE Consent banner not on the page (title: "${await page.title().catch(() => '')}")`
+				);
+			}
 		}
 
 		const counted = consent || info.consent.mode === 'exempt';
@@ -250,8 +276,11 @@ async function visit(n, browser, info, lift, state) {
 			if (ours.length) issue(`Rejected cookies but got: ${ours.join(', ')}`);
 		}
 
-		// 2. Rendering.
+		// 2. Rendering. The plugin leaves a note at the end of the page (while
+		// testing mode is on) saying what the server rendered.
+		rec.server = await readDebug(page);
 		const parts = rec.combo ? rec.combo.split('-').map(Number) : info.slots.map(() => 0);
+		const before = rec.issues.length;
 		for (const [i, slot] of info.slots.entries()) {
 			if (slot.status !== 'testing') continue;
 			for (const opt of slot.options) {
@@ -261,6 +290,18 @@ async function visit(n, browser, info, lift, state) {
 					if (want && !has) issue(`${slot.label}: option ${letter(opt.idx)} should show but section #${id} is missing`);
 					if (!want && has) issue(`${slot.label}: option ${letter(opt.idx)} is showing but shouldn't (#${id})`);
 				}
+			}
+		}
+
+		if (rec.issues.length > before) {
+			const d = rec.server;
+			if (!d) issue('Server note: none on the page (testing mode off, or the page came from a cache made before 0.1.4)');
+			else {
+				const swaps = (d.render || []).flatMap((r) => r.swaps || [{ result: r.why }]);
+				issue(
+					`Server note: combo ${d.combo ?? 'none'}, Elementor filter ${d.filter}, element cache ${d.cache}, ` +
+						`${swaps.map((x) => (x.slot ? `${x.slot}: ${x.result}` : x.result)).join('; ') || 'no swaps'}`
+				);
 			}
 		}
 
@@ -303,17 +344,38 @@ async function visit(n, browser, info, lift, state) {
 		}
 
 		// Leaving the page sends engaged time.
+		if (rec.issues.length && state.shots < 6) {
+			state.shots++;
+			await page.screenshot({ path: `sim-shot-${n}.png` }).catch(() => {});
+			rec.shot = `sim-shot-${n}.png`;
+		}
 		await page.goto('about:blank').catch(() => {});
-		await sleep(300);
+		await sleep(600);
 	} catch (e) {
 		issue(`Visit failed: ${e.message.split('\n')[0]}`);
 	} finally {
+		if (rec.issues.length && !rec.shot && state.shots < 6) {
+			state.shots++;
+			await page.screenshot({ path: `sim-shot-${n}.png`, fullPage: false }).catch(() => {});
+			rec.shot = `sim-shot-${n}.png`;
+		}
 		await context.close();
 	}
 	return rec;
 }
 
 const letter = (i) => String.fromCharCode(65 + i);
+
+async function readDebug(page) {
+	const html = await page.content().catch(() => '');
+	const m = html.match(/<!-- le-x-debug (\{.*?\}) -->/);
+	if (!m) return null;
+	try {
+		return JSON.parse(m[1].replace(/- -/g, '--'));
+	} catch {
+		return null;
+	}
+}
 
 function cacheHeaders(h) {
 	return Object.fromEntries(Object.entries(h).filter(([k]) => /cache|age|batcache|nananana|x-ac|cf-/i.test(k)));
@@ -414,7 +476,7 @@ async function main() {
 	const before = summarise(info.recorded);
 
 	const browser = await chromium.launch({ headless: !A.headed });
-	const state = { cacheHeaders: {} };
+	const state = { cacheHeaders: {}, shots: 0 };
 	const results = [];
 	let next = 1;
 	const started = Date.now();
@@ -541,6 +603,22 @@ function compare(info, results, before, after, raw, state) {
 		Object.entries(tally).sort((a, b) => b[1] - a[1]).forEach(([k, v]) => console.log(`  ${String(v).padStart(4)} × ${k}`));
 	}
 
+	const beacons = {};
+	results.forEach((r) => Object.entries(r.beacons || {}).forEach(([k, v]) => (beacons[k] = (beacons[k] || 0) + v)));
+	console.log('\nTracking beacons sent by the browsers (status → count):');
+	console.log('  ', Object.keys(beacons).length ? JSON.stringify(beacons) : 'none seen at all');
+	if (Object.keys(beacons).some((k) => k !== '204' && k !== '200')) {
+		console.log('   Anything other than 204 means the site turned the beacon away (401/403: staging password or firewall; 404: REST API blocked).');
+	}
+
+	const notes = results.filter((r) => r.issues.length && r.server).slice(0, 3);
+	if (notes.length) {
+		console.log('\nWhat the server said it rendered (first few visitors with problems):');
+		notes.forEach((r) => console.log(`  #${r.n} ${r.combo || 'no combo'}:`, JSON.stringify(r.server)));
+	}
+	const shots = results.filter((r) => r.shot).map((r) => r.shot);
+	if (shots.length) console.log(`\nScreenshots of visitors with problems: ${shots.join(', ')}`);
+
 	console.log('\nCache headers (check the clean URL and the ?lex= URL are cached separately):');
 	console.log('  clean:', JSON.stringify(state.cacheHeaders.clean || {}));
 	console.log('  ?lex=:', JSON.stringify(state.cacheHeaders.lex || {}));
@@ -549,7 +627,7 @@ function compare(info, results, before, after, raw, state) {
 	console.table(checks);
 	const pass = checks.every((c) => c.result === 'PASS');
 	console.log(pass ? '\nAll checks passed.' : '\nSome checks failed. See above and the report file.');
-	return { pass, checks, rows, problems: tally, cacheHeaders: state.cacheHeaders };
+	return { pass, checks, rows, problems: tally, beacons, cacheHeaders: state.cacheHeaders };
 }
 
 main().catch((e) => {

@@ -48,12 +48,12 @@
 		}
 		var data = JSON.stringify(body);
 		try {
-			if (navigator.sendBeacon && navigator.sendBeacon(C.rest, new Blob([data], { type: 'application/json' }))) {
+			if (navigator.sendBeacon && navigator.sendBeacon(C.rest, new Blob([data], { type: 'text/plain' }))) {
 				return;
 			}
 		} catch (x) { /* fall through */ }
 		try {
-			fetch(C.rest, { method: 'POST', body: data, keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } });
+			fetch(C.rest, { method: 'POST', body: data, keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'text/plain' } });
 		} catch (x) { /* nothing else to try */ }
 	}
 

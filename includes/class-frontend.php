@@ -25,6 +25,54 @@ class LE_X_Frontend {
 		add_filter( 'get_canonical_url', array( __CLASS__, 'canonical' ), 10, 2 );
 		add_filter( 'wpseo_canonical', array( __CLASS__, 'strip_lex' ) );
 		add_filter( 'rank_math/frontend/canonical', array( __CLASS__, 'strip_lex' ) );
+		add_action( 'wp_footer', array( __CLASS__, 'debug_comment' ), 999 );
+	}
+
+	/** Does this request ask for a combination? A cheap check, safe to run early. */
+	public static function lex_requested() {
+		return isset( $_GET['lex'] ) && is_string( $_GET['lex'] ) && preg_match( '/^\d+:\d(?:-\d){0,9}$/', wp_unslash( $_GET['lex'] ) ); // phpcs:ignore WordPress.Security
+	}
+
+	/** What happened while this page rendered, for the testing-mode debug comment. */
+	private static $trace = array();
+
+	public static function trace( $key, $value ) {
+		if ( 'render' === $key ) {
+			self::$trace['render'][] = $value;
+		} else {
+			self::$trace[ $key ] = $value;
+		}
+	}
+
+	/**
+	 * While testing mode is on, every page with an experiment ends with an
+	 * HTML comment saying which combination the server rendered and whether
+	 * each option was swapped in. The simulator reads it. Nothing in it is
+	 * private, and it disappears when testing mode is turned off.
+	 */
+	public static function debug_comment() {
+		if ( ! class_exists( 'LE_X_Testing' ) || ! LE_X_Testing::enabled() || ! is_singular() ) {
+			return;
+		}
+		$post_id = (int) get_queried_object_id();
+		$map     = LE_X_Experiments::running_map();
+		$assign  = self::assignment_for( $post_id );
+		if ( ! $assign && ! isset( $map[ $post_id ] ) && ! self::lex_requested() ) {
+			return;
+		}
+		$out = array(
+			'v'        => LE_X_VERSION,
+			'post'     => $post_id,
+			'lex'      => self::lex_requested() ? sanitize_text_field( wp_unslash( $_GET['lex'] ) ) : null, // phpcs:ignore WordPress.Security
+			'combo'    => $assign ? $assign['combo'] : null,
+			'running'  => isset( $map[ $post_id ] ) ? (int) $map[ $post_id ] : null,
+			'builder'  => did_action( 'elementor/loaded' ) ? 'elementor ' . ( defined( 'ELEMENTOR_VERSION' ) ? ELEMENTOR_VERSION : '?' ) : 'elementor not loaded',
+			'filter'   => isset( self::$trace['render'] ) ? 'ran' : 'did not run',
+			'render'   => isset( self::$trace['render'] ) ? self::$trace['render'] : array(),
+			'cache'    => isset( self::$trace['element_cache'] ) ? self::$trace['element_cache'] : 'untouched',
+			'rendered' => gmdate( 'c' ),
+		);
+		echo "\n<!-- le-x-debug " . str_replace( '--', '- -', wp_json_encode( $out ) ) . " -->\n"; // phpcs:ignore WordPress.Security.EscapeOutput
 	}
 
 	/**
@@ -163,7 +211,7 @@ C.go=function(e){var c=C.assign(e);if(!c)return false;var want=e.id+':'+c,u=new 
 try{var k='le_x_hop',n=+(sessionStorage.getItem(k)||0);if(n>3)return false;sessionStorage.setItem(k,n+1)}catch(x){}
 u.searchParams.set('lex',want);location.replace(u.toString());return true};
 var e=C.page===null?null:C.exps[C.page];if(!e)return;
-if(C.ok()){C.go(e)}else{try{navigator.sendBeacon&&navigator.sendBeacon(C.rest,new Blob([JSON.stringify({e:e.id,t:'n'})],{type:'application/json'}))}catch(x){}
+if(C.ok()){C.go(e)}else{try{var b=JSON.stringify({e:e.id,t:'n'});if(!(navigator.sendBeacon&&navigator.sendBeacon(C.rest,new Blob([b],{type:'text/plain'}))))fetch(C.rest,{method:'POST',body:b,keepalive:true,credentials:'same-origin',headers:{'Content-Type':'text/plain'}})}catch(x){}
 document.addEventListener('le-consent:change',function(){if(!C.ok())return;if(C.afterConsent==='reload'){C.go(e)}else{C.assign(e)}})}
 })();
 JS;
