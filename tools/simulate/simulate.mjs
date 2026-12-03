@@ -363,7 +363,21 @@ async function convert(page, info, issue) {
 		await form.locator('button[type=submit], input[type=submit]').first().click({ timeout: 5000 }).catch(() => {});
 		const res = await sent;
 		if (!res || !res.ok()) {
-			issue('Form submission did not get a successful response (captcha, required fields or mail settings?)');
+			issue('Form submission got no reply, or an error reply from the server');
+			return false;
+		}
+		// Elementor (and others) can reply 200 while rejecting the form: read what it said.
+		let body = null;
+		try {
+			body = await res.json();
+		} catch { /* not JSON: CF7/Gravity reply differently */ }
+		if (body && body.success === false) {
+			const msg = body.data && (body.data.message || (body.data.errors && Object.values(body.data.errors).join(' / ')));
+			issue(`The form plugin rejected the submission: ${msg || 'no reason given'}`);
+			return false;
+		}
+		if (body && body.status && /validation_failed|spam|mail_failed|aborted/.test(body.status)) {
+			issue(`Contact Form 7 rejected the submission: ${body.status}`);
 			return false;
 		}
 		await sleep(800);
