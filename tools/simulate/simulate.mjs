@@ -84,7 +84,7 @@ if (A.help || !A.site || !A.exp || !A.user || !A['app-pass']) {
 	process.exit(A.help ? 0 : 1);
 }
 
-const SITE = String(A.site).replace(/\/$/, '');
+const SITE = (/^https?:\/\//i.test(String(A.site)) ? String(A.site) : `https://${A.site}`).replace(/\/+$/, '');
 const EXP = Number(A.exp);
 const AUTH = 'Basic ' + Buffer.from(`${A.user}:${String(A['app-pass']).replace(/\s+/g, '')}`).toString('base64');
 const N = Number(A.visitors || 120);
