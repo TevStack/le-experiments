@@ -98,7 +98,18 @@ class LE_X_Testing {
 		echo '<div class="notice notice-warning"><p><strong>' . esc_html__( 'LE Experiments testing mode is on.', 'le-experiments' ) . '</strong> ' . wp_kses_post( $msg ) . '</p></div>';
 	}
 
+	/** Test answers must never be cached: the simulator compares before and after. */
+	public static function no_cache( $res, $server, $req ) {
+		if ( $res instanceof WP_REST_Response && 0 === strpos( $req->get_route(), '/' . LE_X_REST::NS . '/' ) ) {
+			$res->header( 'Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0' );
+			$res->header( 'Pragma', 'no-cache' );
+			$res->header( 'Expires', '0' );
+		}
+		return $res;
+	}
+
 	public static function routes() {
+		add_filter( 'rest_post_dispatch', array( __CLASS__, 'no_cache' ), 10, 3 );
 		$perm = array( __CLASS__, 'allowed' );
 		register_rest_route(
 			LE_X_REST::NS,

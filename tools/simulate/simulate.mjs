@@ -132,9 +132,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /* ------------------------------------------------------------------ API */
 
 async function api(path, method = 'GET', body) {
-	const res = await fetch(`${SITE}/?rest_route=/le-x/v1/test/${EXP}${path}`, {
+	// The timestamp makes every read a new address, so a page cache in front
+	// of the site can't hand back an old answer (Batcache did exactly that).
+	const res = await fetch(`${SITE}/?rest_route=/le-x/v1/test/${EXP}${path}&_=${Date.now()}`, {
 		method,
-		headers: HEADERS,
+		headers: { ...HEADERS, 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
 		body: body ? JSON.stringify(body) : undefined,
 	});
 	const text = await res.text();
