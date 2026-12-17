@@ -78,8 +78,8 @@ There are no names, IPs or form contents.
 These work the same way as LE Consent: Plugin Update Checker (bundled in `lib/`) pulls new versions from GitHub releases.
 
 - Bump **both** the `Version:` header and `LE_X_VERSION` in `le-experiments.php`, then push to `main`. The release workflow builds `le-experiments.zip` and publishes a `vX.Y.Z` release.
-- The repo is private. Add a read-only fine-grained token as the `LE_X_UPDATE_TOKEN` Actions secret, and the release zip carries it. Defining `LE_X_UPDATE_TOKEN` in `wp-config.php` also works.
-- Different repo? Define `LE_X_UPDATE_REPO`.
+- Sites read a small public `update.json`, written to the `updates` branch by the release workflow. No token is needed, so the repo must stay public. Never put a token or password in the plugin.
+- Different repo? Define `LE_X_UPDATE_URL`.
 
 ## Testing on staging
 
@@ -99,7 +99,7 @@ These work the same way as LE Consent: Plugin Update Checker (bundled in `lib/`)
 **Filters and actions:**
 - `le_experiments_capability` (default `manage_options`)
 - `le_experiments_client_ip`
-- `le_experiments_update_repo`
+- `le_experiments_update_url`
 - `le_experiments_purge_cache`: an action fired when a page starts or stops serving variants. Batcache is cleared automatically.
 
 **Tables:** `{prefix}le_x_experiments`, `le_x_slots`, `le_x_options`, `le_x_visitors`, `le_x_log`.

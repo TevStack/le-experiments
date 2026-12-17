@@ -1,12 +1,12 @@
 <?php
 /**
- * Free plugin updates from GitHub releases, using Plugin Update Checker
- * (MIT, bundled in lib/). Off until LE_X_UPDATE_REPO is set.
+ * Free plugin updates, using Plugin Update Checker (MIT, bundled in lib/).
  *
- * The repo is private, so updates need a read-only token. Release zips
- * include it automatically (includes/update-token.php, generated from the
- * LE_X_UPDATE_TOKEN Actions secret). Defining LE_X_UPDATE_TOKEN
- * in wp-config.php still works and takes priority.
+ * Sites read a small public manifest (update.json) that names the latest
+ * version and its zip. The release workflow writes it to the "updates" branch.
+ * No token is needed, so none is ever shipped to a site. Reading a plain file
+ * also avoids GitHub's API limit of 60 anonymous requests an hour per IP,
+ * which sites on shared hosting would have to share.
  */
 
 defined( 'ABSPATH' ) || exit;
@@ -14,15 +14,9 @@ defined( 'ABSPATH' ) || exit;
 class LE_X_Updater {
 
 	public static function init() {
-		$repo = apply_filters( 'le_experiments_update_repo', LE_X_UPDATE_REPO );
-		if ( ! $repo || ! is_admin() && ! wp_doing_cron() ) {
+		$url = apply_filters( 'le_experiments_update_url', LE_X_UPDATE_URL );
+		if ( ! $url || ! is_admin() && ! wp_doing_cron() ) {
 			return;
-		}
-
-		// Release zips carry the read-only token in this file (written by the
-		// release workflow from a GitHub Actions secret; never committed).
-		if ( ! defined( 'LE_X_UPDATE_TOKEN' ) && file_exists( LE_X_DIR . 'includes/update-token.php' ) ) {
-			require_once LE_X_DIR . 'includes/update-token.php';
 		}
 
 		// Never let a broken or incomplete update checker take the site down.
@@ -34,15 +28,7 @@ class LE_X_Updater {
 		try {
 			require_once $lib . 'load-v5p6.php';
 
-			$checker = \YahnisElsts\PluginUpdateChecker\v5\PucFactory::buildUpdateChecker( $repo, LE_X_FILE, 'le-experiments' );
-
-			if ( method_exists( $checker, 'getVcsApi' ) ) {
-				// Use the zip attached to each GitHub release (built by the release workflow).
-				$checker->getVcsApi()->enableReleaseAssets();
-			}
-			if ( defined( 'LE_X_UPDATE_TOKEN' ) && LE_X_UPDATE_TOKEN && method_exists( $checker, 'setAuthentication' ) ) {
-				$checker->setAuthentication( LE_X_UPDATE_TOKEN );
-			}
+			\YahnisElsts\PluginUpdateChecker\v5\PucFactory::buildUpdateChecker( $url, LE_X_FILE, 'le-experiments' );
 		} catch ( \Throwable $e ) {
 			if ( defined( 'WP_DEBUG' ) && WP_DEBUG ) {
 				error_log( 'LE Experiments update checker: ' . $e->getMessage() ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions

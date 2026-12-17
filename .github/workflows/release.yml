@@ -56,17 +56,14 @@ jobs:
 
       - name: Build zip
         if: steps.version.outputs.exists == 'false'
-        env:
-          UPDATE_TOKEN: ${{ secrets.LE_X_UPDATE_TOKEN }}
         run: |
-          if [ -z "$UPDATE_TOKEN" ]; then
-            echo "::error::Add the LE_X_UPDATE_TOKEN secret (Settings → Secrets and variables → Actions) so sites can download updates."
-            exit 1
-          fi
           mkdir -p build/le-experiments
           rsync -a --exclude '.git' --exclude '.github' --exclude 'build' --exclude '.gitignore' --exclude 'tools' --exclude '.devcontainer' ./ build/le-experiments/
-          # Read-only update token, baked into the release zip only (never committed).
-          printf "<?php\ndefined( 'ABSPATH' ) || exit;\ndefine( 'LE_X_UPDATE_TOKEN', '%s' );\n" "$UPDATE_TOKEN" > build/le-experiments/includes/update-token.php
+          # Client sites get this zip, so it must never contain a credential.
+          if [ -e build/le-experiments/includes/update-token.php ] || grep -rqE '(github_pat_|gh[pousr]_)[A-Za-z0-9_]{20,}' build/le-experiments; then
+            echo "::error::The zip contains a GitHub token. Remove it before releasing."
+            exit 1
+          fi
           cd build && zip -rq le-experiments.zip le-experiments
 
       - name: Publish release
@@ -78,3 +75,35 @@ jobs:
           target_commitish: ${{ github.sha }}
           files: build/le-experiments.zip
           generate_release_notes: true
+
+      - name: Tell sites about the update
+        if: steps.version.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          field() { grep -m1 -E "^\s*\*\s*$1:" le-experiments.php | sed -E "s/.*$1:\s*//" | tr -d '\r'; }
+          jq -n \
+            --arg version "$VERSION" \
+            --arg requires "$(field 'Requires at least')" \
+            --arg requires_php "$(field 'Requires PHP')" \
+            --arg updated "$(date -u '+%Y-%m-%d %H:%M:%S')" \
+            --arg repo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            '{
+              name: "LE Experiments",
+              version: $version,
+              download_url: "\($repo)/releases/download/v\($version)/le-experiments.zip",
+              homepage: "https://localeyes.co.uk",
+              author: "Local Eyes",
+              requires: $requires,
+              requires_php: $requires_php,
+              last_updated: $updated,
+              sections: { changelog: "<p><a href=\"\($repo)/releases/tag/v\($version)\">Release notes for \($version)</a></p>" }
+            }' > /tmp/update.json
+          cat /tmp/update.json
+          # A one-file branch, replaced each time, so main's history is untouched.
+          BLOB=$(git hash-object -w /tmp/update.json)
+          TREE=$(printf '100644 blob %s\tupdate.json\n' "$BLOB" | git mktree)
+          export GIT_AUTHOR_NAME='github-actions[bot]' GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
+          export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+          COMMIT=$(git commit-tree "$TREE" -m "v$VERSION")
+          git push -f origin "$COMMIT:refs/heads/updates"
